@@ -433,7 +433,7 @@
 
     <div class="footer">
         Verarbeitung erfolgt lokal in Ihrem Browser – keine Daten werden übertragen<br>
-        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:00</span>
+        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:18</span>
     </div>
 </div>
 
@@ -496,6 +496,7 @@ const FLUGPLATZ_BY_SELLER = [
     [/Borkenberge/i, 'EDLB'],
     [/Stadtlohn/i, 'EDLS'],
     [/Atterheide/i, 'EDWO'],
+    [/St\.?\s*Johann/i, 'LOIJ'],
     [/Marl\b/i, 'EDLM'],
 ];
 const KRAFTSTOFF_ERLAUBT = { 'D-EDTX': ['UL91', 'SUPER'] }; // D-EDTX tankt nie UL94/100LL
@@ -1200,6 +1201,7 @@ function classifyPosition(bez) {
 function kraftstoffSorte(bez) {
     if (/Low\s?Lead/i.test(bez)) return '100LL';
     const m = bez.match(/UL\s?91|UL\s?94|100\s?LL|Super\s?Plus|Mogas|Jet[\s-]?A1?/i);
+    if (m && /100\s?LL/i.test(m[0])) return '100LL';
     return m ? m[0].toUpperCase().replace(/\s/g, '') : '';
 }
 
@@ -1599,6 +1601,20 @@ async function parseRechnungPdf(arrayBuffer) {
     }
 
     const lines = await pdfTextLines(pdfDoc);
+    if (lines.join('').replace(/\s/g, '').length < 30) {
+        // PDF ohne Textebene (Foto/Scan ohne OCR) → Texterkennung im Browser
+        const re = parseRechnungTextLines(await ocrPdfLines(pdfDoc));
+        re.ocr = true;
+        return re;
+    }
+    return parseRechnungTextLines(lines, await pdfTextLines(pdfDoc, 6));
+}
+
+/**
+ * Rechnung aus Textzeilen (PDF-Text oder OCR) erkennen.
+ * tolerantLines: Zeilen mit toleranter y-Zusammenfassung (für gescannte PDFs), sonst = lines.
+ */
+function parseRechnungTextLines(lines, tolerantLines = lines) {
     const all = lines.join('\n');
     if (/Flugsicherungs-An-\/Abfluggebühren|DFS Deutsche Flugsicherung/.test(all) && /Statement of Flights|Invoice No\./.test(all)) {
         return finishRechnung(parseDfsLines(lines));
@@ -1612,12 +1628,173 @@ async function parseRechnungPdf(arrayBuffer) {
     if (/\/\/Landung:/.test(all) && /Gesamt \(Brutto\)/.test(all)) {
         return finishRechnung(parseQuickReportsLines(lines));
     }
-    const ocrLines = await pdfTextLines(pdfDoc, 6);
-    const ocrAll = ocrLines.join('\n');
-    if (/Stadtlohn/i.test(ocrAll) && /Samme[l1]rechnung/i.test(ocrAll)) {
-        return finishRechnung(parseStadtlohnLines(ocrLines));
+    const tolAll = tolerantLines.join('\n');
+    if (/Stadtlohn/i.test(tolAll) && /Samme[l1]rechnung/i.test(tolAll)) {
+        return finishRechnung(parseStadtlohnLines(tolerantLines));
     }
-    throw new Error('Format nicht erkannt (ZUGFeRD/XRechnung, DFS, Air BP, Borkenberge, Stadtlohn).');
+    if (/RECHNUNGSBETRAG/.test(all.replace(/\s+/g, '')) && /Rechnungs-?\s*Nr/i.test(all)) {
+        return finishRechnung(parseAirportSoftwareLines(lines));
+    }
+    throw new Error('Format nicht erkannt (ZUGFeRD/XRechnung, DFS, Air BP, Damme, Borkenberge/Atterheide, Stadtlohn, airport-software-Beleg).');
+}
+
+// ================================================================
+// Texterkennung (OCR) für Belege ohne Textebene – Tesseract.js lokal unter vendor/tesseract
+// ================================================================
+
+let _tesseractWorker = null;
+
+async function ladeTesseract() {
+    if (window.Tesseract) return;
+    await new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'vendor/tesseract/tesseract.min.js';
+        sc.onload = resolve;
+        sc.onerror = () => reject(new Error('Texterkennung (vendor/tesseract) konnte nicht geladen werden.'));
+        document.head.appendChild(sc);
+    });
+}
+
+async function ocrWorker() {
+    if (_tesseractWorker) return _tesseractWorker;
+    await ladeTesseract();
+    const abs = (p) => new URL(p, location.href).href;
+    _tesseractWorker = await Tesseract.createWorker('deu', 1, {    // 1 = nur LSTM
+        workerPath: abs('vendor/tesseract/worker.min.js'),
+        corePath: abs('vendor/tesseract/core'),
+        langPath: abs('vendor/tesseract/lang'),
+        gzip: true,
+    });
+    return _tesseractWorker;
+}
+
+const OCR_BREITE = 3000;   // Zielbreite in Pixeln für die Texterkennung
+
+/**
+ * Bildaufbereitung für Handyfotos: Graustufen + adaptiver Schwellwert
+ * (Pixel dunkler als 85 % des lokalen Mittels in 81×81 px → schwarz). Gleicht Schatten
+ * und gewölbtes Papier aus – ohne das gingen auf dem LOIJ-Beleg die Beträge unten verloren.
+ */
+function ocrAufbereiten(canvas) {
+    const w = canvas.width, h = canvas.height, r = 40;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(0, 0, w, h), d = img.data;
+    const g = new Float32Array(w * h);
+    for (let i = 0; i < g.length; i++) g[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2];
+    const ii = new Float64Array((w + 1) * (h + 1));   // Integralbild für schnellen Mittelwert
+    for (let y = 0; y < h; y++) {
+        let row = 0;
+        for (let x = 0; x < w; x++) { row += g[y * w + x]; ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + row; }
+    }
+    for (let y = 0; y < h; y++) {
+        const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r);
+        for (let x = 0; x < w; x++) {
+            const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r);
+            const mean = (ii[y1 * (w + 1) + x1] - ii[y0 * (w + 1) + x1] - ii[y1 * (w + 1) + x0] + ii[y0 * (w + 1) + x0]) / ((x1 - x0) * (y1 - y0));
+            const v = g[y * w + x] < mean * 0.85 ? 0 : 255, k = 4 * (y * w + x);
+            d[k] = d[k + 1] = d[k + 2] = v;
+        }
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas;
+}
+
+/** OCR auf ein (aufbereitetes) Canvas → Textzeilen */
+async function ocrLines(canvas) {
+    const worker = await ocrWorker();
+    const { data } = await worker.recognize(ocrAufbereiten(canvas));
+    return String(data.text || '').split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+
+/** Alle Seiten einer PDF ohne Text rendern (ca. 3000 px breit) und per OCR lesen */
+async function ocrPdfLines(pdfDoc) {
+    const out = [];
+    for (let p = 1; p <= pdfDoc.numPages; p++) {
+        const page = await pdfDoc.getPage(p);
+        const vp1 = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: OCR_BREITE / vp1.width });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        out.push(...await ocrLines(canvas));
+    }
+    return out;
+}
+
+/** Foto (JPG/PNG) eines Belegs per OCR lesen */
+async function parseRechnungBild(file) {
+    const bmp = await createImageBitmap(file);
+    const scale = OCR_BREITE / bmp.width;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const re = parseRechnungTextLines(await ocrLines(canvas));
+    re.ocr = true;
+    return re;
+}
+
+/**
+ * Beleg aus „airport-software“ als Text (ohne eingebettete XML, z. B. Barzahler-Beleg als Foto, LOIJ St. Johann):
+ *   "D-EOMV Nr. 202600006844 vom 16.10.2026"
+ *   "Landeentgelte 1,000 29,00 29,00 C"          (Bezeichnung Menge Einzelpreis Preis MwSt-Code)
+ *   "Startzeit: 09:55 UTC, Landezeit: 10:20 UTC"
+ *   "Betankung am 18.10.2026 um 13:33, LS. 202601421"
+ *   "AvGas 100 LL 137,970 3,00 413,91 C"  /  "Kennzeichen: D-EOMV"
+ *   "Mehrwertsteuer (Code = C) 0,00% von 503,91 = 0,00"  /  "RECHNUNGSBETRAG: 503,91 EUR"
+ */
+function parseAirportSoftwareLines(lines) {
+    const all = lines.join('\n');
+    const kompakt = all.replace(/\s+/g, '');
+    const rnrM = all.match(/Rechnungs-?\s*Nr\.?:?\s*(\d{6,})/i);
+    const totM = kompakt.match(/RECHNUNGSBETRAG:?(\d[\d.]*,\d{2})/);
+    if (!rnrM || !totM) throw new Error('Beleg: Rechnungsnummer oder Rechnungsbetrag nicht gefunden.');
+    const ustCodes = {};
+    for (const m of all.matchAll(/Mehrwertsteuer\s*\(Code\s*=\s*([A-Z])\)\s*(\d+(?:[,.]\d+)?)\s*%/gi)) {
+        ustCodes[m[1].toUpperCase()] = parseFloat(m[2].replace(',', '.')) / 100;
+    }
+    const icao = icaoFromSeller(lines.slice(0, 15).join(' ')) || icaoFromSeller(all);
+    const mengeZahl = (t) => parseFloat(t.replace(/\./g, ',').replace(/,(\d{3})$/, '.$1').replace(/,/g, ''));
+    const posRe = /^(.+?)\s+(\d{1,6}[.,]\d{3})\s+(\d[\d.]*,\d{2})\s+(\d[\d.]*,\d{2})\s+([A-Z])\b/;
+    const positionen = [];
+    let ctx = { kz: '', datum: '' }, letzte = null, ctxStart = 0;
+    for (const line of lines) {
+        let m;
+        if ((m = line.match(/^(D-?[A-Z]{4})\s+Nr\.?\s*\d+\s+vom\s+(\d{2}\.\d{2}\.\d{4})/))) {
+            ctx = { kz: normalizeKennzeichen(m[1]), datum: m[2] }; ctxStart = positionen.length; letzte = null; continue;
+        }
+        if ((m = line.match(/Betankung am\s+(\d{2}\.\d{2}\.\d{4})(?:\s+um\s+(\d{1,2}:\d{2}))?/i))) {
+            ctx = { kz: '', datum: m[1], zeit: m[2] || '' }; ctxStart = positionen.length; letzte = null; continue;
+        }
+        if ((m = line.match(/Kennzeichen[:.,;]?\s*(D-?[A-Z]{4})/i))) {
+            ctx.kz = normalizeKennzeichen(m[1]);
+            positionen.slice(ctxStart).forEach(p => { if (!p.kz) p.kz = ctx.kz; });
+            continue;
+        }
+        if (letzte && (m = line.match(/Startzeit:\s*(\d{1,2}:\d{2}).*?Landezeit:\s*(\d{1,2}:\d{2})/i))) {
+            letzte.zeitVon = m[1].padStart(5, '0'); letzte.zeitBis = m[2].padStart(5, '0'); continue;
+        }
+        if (letzte && (m = line.match(/Landezeit:\s*(\d{1,2}:\d{2})/i))) {
+            letzte.zeitBis = m[1].padStart(5, '0'); continue;
+        }
+        if ((m = line.match(posRe)) && !/Zwischensumme|Mehrwertsteuer|RECHNUNG/i.test(line)) {
+            const [, bez, mengeT, , preisT, code] = m;
+            const menge = mengeZahl(mengeT);
+            const preis = parseGermanAmount(preisT);
+            const art = classifyPosition(bez);
+            letzte = {
+                pos: positionen.length + 1, art, kz: ctx.kz, datum: ctx.datum,
+                zeitVon: '', zeitBis: art === 'KRAFTSTOFF' ? (ctx.zeit || '').padStart(5, '0') : '',
+                icao, route: '', menge, einzelpreis: menge ? preis / menge : preis,
+                ustSatz: ustCodes[code] ?? 0.19, dwd: 0, bezeichnung: bez.trim(),
+                kraftstoffSorte: kraftstoffSorte(bez), liter: art === 'KRAFTSTOFF' ? menge : 0,
+            };
+            positionen.push(letzte);
+        }
+    }
+    if (positionen.length === 0) throw new Error('Beleg: keine Positionen erkannt.');
+    return { typ: 'airportsoftware', rnr: rnrM[1], steller: (lines.find(l => /,\s*[A-Z]-?\d{4}/.test(l)) || '').split(',')[0], icao, brutto: parseGermanAmount(totM[1]), positionen };
 }
 
 /** Ergänzt Plausibilitätswerte: Summe der Positionen vs. Rechnungsbetrag. */
@@ -1661,11 +1838,41 @@ function weiterRowStatus(r) {
     const summe = (k) => roundCent(k.reduce((s, v) => s + v.brutto, 0));
     const res = kombis.find(k => Math.abs(roundCent(soll - summe(k))) < 0.005) || vorhanden;
     const diff = roundCent(soll - summe(res));
-    if (Math.abs(diff) >= 0.005) return { status: 'mismatch', res, re: res[0], diff, fehlend };
+    if (Math.abs(diff) >= 0.005) {
+        // Teilerstattung: nur ein Teil der Belegpositionen wurde bezahlt/erstattet
+        // (z. B. Mitglied bekommt nur den Kraftstoff erstattet, Landeentgelte zahlt es selbst)
+        const teil = res.length === 1 ? teilerstattung(res[0], soll) : null;
+        if (teil) return { status: 'ok', res: [teil], re: teil, diff: 0, fehlend };
+        return { status: 'mismatch', res, re: res[0], diff, fehlend };
+    }
     // Positionen müssen den Rechnungsbetrag ergeben – sonst wurde eine Position nicht erkannt
     const unpl = res.find(v => !v.plausibel);
     if (unpl) return { status: 'unplausibel', res, re: unpl, diff, fehlend };
     return { status: 'ok', res, re: res[0], diff, fehlend };
+}
+
+/**
+ * Sucht die Belegpositionen, deren Summe genau dem abgebuchten Betrag entspricht.
+ * Nur bei eindeutiger Lösung (sonst null). Liefert eine abgeleitete Rechnung mit diesen Positionen.
+ */
+function teilerstattung(re, sollBetrag) {
+    if (!re.plausibel || re.positionen.length > 16) return null;
+    const cents = re.positionen.map(p => Math.round(positionBrutto(p) * 100));
+    const ziel = Math.round(sollBetrag * 100);
+    if (ziel <= 0 || ziel >= Math.round(re.brutto * 100)) return null;
+    const loesungen = [];
+    const n = cents.length;
+    for (let mask = 1; mask < (1 << n) && loesungen.length < 2; mask++) {
+        let sum = 0;
+        for (let i = 0; i < n; i++) if (mask & (1 << i)) sum += cents[i];
+        if (sum === ziel) loesungen.push(mask);
+    }
+    if (loesungen.length !== 1) return null;
+    const mask = loesungen[0];
+    const positionen = re.positionen.filter((_, i) => mask & (1 << i));
+    const ausgelassen = re.positionen.filter((_, i) => !(mask & (1 << i)));
+    return finishRechnung({ ...re, positionen, brutto: roundCent(sollBetrag), alternativen: undefined,
+        teilerstattung: { belegBetrag: re.brutto, ausgelassen } });
 }
 
 function onWeiterReNrChange(rowIndex, value) {
@@ -1700,9 +1907,14 @@ function renderWeiterStatus() {
             badge = `<span class="verify-badge fail">❌ ${st.res.length > 1 ? `${st.res.length} Rechnungen zusammen` : 'Rechnung'} ${formatGermanAmount(sumRe)} € ≠ Kontoauszug ${formatGermanAmount(r.betrag)} €</span>`;
         } else {
             const n = st.res.reduce((s, v) => s + v.positionen.length, 0);
-            const typen = [...new Set(st.res.map(v => ({ dfs: 'DFS', zugferd: 'ZUGFeRD', xrechnung: 'XRechnung', airbp: 'Air BP', quickreports: 'PDF', stadtlohn: 'Stadtlohn (Scan)', damme: 'Damme-PDF' }[v.typ] || v.typ)))].join('/');
+            const typen = [...new Set(st.res.map(v => ({ dfs: 'DFS', zugferd: 'ZUGFeRD', xrechnung: 'XRechnung', airbp: 'Air BP', quickreports: 'PDF', stadtlohn: 'Stadtlohn (Scan)', damme: 'Damme-PDF', airportsoftware: 'Beleg' }[v.typ] || v.typ)))].join('/');
             const anzRe = st.res.length > 1 ? `${st.res.length} Rechnungen · ` : '';
-            badge = `<span class="verify-badge ok">✅ ${typen} · ${anzRe}${n} Pos. · Betrag stimmt</span>`;
+            const ocr = st.res.some(v => v.ocr) ? ' (Foto/OCR)' : '';
+            const teil = st.re.teilerstattung;
+            badge = teil
+                ? `<span class="verify-badge ok">✅ ${typen}${ocr} · Teilbetrag: ${n} von ${n + teil.ausgelassen.length} Pos. (${formatGermanAmount(st.re.brutto)} von ${formatGermanAmount(teil.belegBetrag)} €)</span>`
+                  + `<div class="sub" style="color:#888;margin:2px 0 0 18px">Nicht erstattet: ${teil.ausgelassen.map(p => `${escapeHtml(p.bezeichnung)} ${p.kz || ''} ${formatGermanAmount(positionBrutto(p))} €`).join(' · ')}</div>`
+                : `<span class="verify-badge ok">✅ ${typen}${ocr} · ${anzRe}${n} Pos. · Betrag stimmt</span>`;
         }
         el.innerHTML = st.status === 'ok' ? renderWeiterDetails(computeWeiterRow(r), badge) : badge;
     }
@@ -1812,8 +2024,13 @@ async function handleRechnungPdfs(fileList) {
     const infos = [];   // Rechnungen ohne Abbuchung in diesem Kontoauszug – harmlos, werden ignoriert
     for (const file of Array.from(fileList)) {
         try {
+            const istBild = /\.(jpe?g|png)$/i.test(file.name) || /^image\/(jpeg|png)$/.test(file.type);
+            if (istBild || file.size > 300000) {
+                verifyEl.innerHTML = `<span style="color:#888;font-size:0.88em">Lese ${escapeHtml(file.name)} … (bei Fotos mit Texterkennung, das dauert einige Sekunden)</span>`;
+            }
             const re = /\.xml$/i.test(file.name)
                 ? finishRechnung(parseRechnungXml(await file.text()))
+                : istBild ? await parseRechnungBild(file)
                 : await parseRechnungPdf(await file.arrayBuffer());
             re.datei = file.name;
             const hinweis = addRechnung(re);
@@ -2384,6 +2601,26 @@ function runSelfTests() {
     eq('Damme PDF', [dm.rnr, dm.icao, dm.brutto, dm.positionen.length, dm.positionen[0].kz, dm.positionen[0].zeitBis, dm.positionen[1].art, dm.summePositionen, dm.plausibel],
         ['2026002931', 'EDWC', 17, 2, 'D-EOMV', '08:09', 'LDG', 17, true]);
 
+    const loij = finishRechnung(parseAirportSoftwareLines([
+        'Rechnungs-Nr.: 202600003336',
+        'Fliegerclub St. Johann/Tirol, Reitham 2, A-6380 St.Johann',
+        'D-EOMV Nr. 202600006844 vom 16.10.2026',
+        'Landeentgelte 1,000 29,00 29,00 C',
+        'Landezeit: 14:11 UTC',
+        'Abstellentgelte Vorfeld 1,000 16,00 16,00 C',
+        'Betankung am 18.10.2026 um 13:33, LS. 202601421',
+        'AvGas 100 LL 137,970 3,00 413,91 C',
+        'Kennzeichen: D-EOMV',
+        'Mehrwertsteuer (Code = C) 0,00% von 458,91 = 0,00',
+        'R E C H N U N G S B E T R A G : 458,91 EUR',
+    ]));
+    const lp = loij.positionen;
+    eq('airport-software-Beleg (Text/OCR)', [loij.rnr, loij.icao, loij.brutto, loij.plausibel, lp.length, lp[0].art, lp[0].zeitBis, lp[2].art, lp[2].kz, lp[2].liter, lp[2].kraftstoffSorte, lp[2].ustSatz],
+        ['202600003336', 'LOIJ', 458.91, true, 3, 'LDG', '14:11', 'KRAFTSTOFF', 'D-EOMV', 137.97, '100LL', 0]);
+    const teil = teilerstattung(loij, 413.91);
+    eq('Teilerstattung (nur Kraftstoff)', [teil && teil.positionen.length, teil && teil.positionen[0].art, teil && teil.brutto, teil && teil.teilerstattung.ausgelassen.length, teilerstattung(loij, 400)],
+        [1, 'KRAFTSTOFF', 413.91, 2, null]);
+
     const failed = results.filter(r => !r.ok);
     console.table(results.map(r => ({ test: r.name, ok: r.ok })));
     if (failed.length) console.error('Selbsttests fehlgeschlagen:', failed);
@@ -2748,8 +2985,8 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
             <div id="bordbuchVerifyStatus"></div>
             <div class="upload-area" id="uploadAreaRechnungen" style="margin-top:10px">
                 <div class="upload-icon">🧾</div>
-                <div class="upload-text">Rechnungen hochladen – PDF oder E-Rechnung (XML), mehrere möglich</div>
-                <input type="file" id="fileInputRechnungen" class="file-input" accept=".pdf,.xml" multiple />
+                <div class="upload-text">Rechnungen hochladen – PDF, E-Rechnung (XML) oder Foto (JPG/PNG), mehrere möglich</div>
+                <input type="file" id="fileInputRechnungen" class="file-input" accept=".pdf,.xml,.jpg,.jpeg,.png" multiple />
             </div>
             <div id="rechnungenVerifyStatus"></div>`;
     }
