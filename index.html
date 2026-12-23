@@ -278,7 +278,7 @@
                     align-items: center; padding: 9px 14px; background: #f5f6fb; font-size: 0.9em; }
         .inv-head .amt { text-align: right; color: #667eea; font-weight: 600; white-space: nowrap; }
         .inv-head .skip { text-align: right; color: #888; white-space: nowrap; cursor: pointer; font-size: 0.92em; }
-        .inv-head input[type=text] { width: 120px; font-size: 0.95em; border: 1px solid #ddd; border-radius: 4px; padding: 2px 5px; }
+        .inv-head input[type=text] { width: 190px; font-size: 0.95em; border: 1px solid #ddd; border-radius: 4px; padding: 2px 5px; }
         .inv-status { padding: 7px 14px; font-size: 0.85em; border-top: 1px solid #e8eaf2; color: #999; }
         .inv-status summary { cursor: pointer; list-style-position: inside; }
         .inv-status summary .kurz { color: #555; margin-left: 6px; }
@@ -433,7 +433,7 @@
 
     <div class="footer">
         Verarbeitung erfolgt lokal in Ihrem Browser – keine Daten werden übertragen<br>
-        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 13:40</span>
+        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:00</span>
     </div>
 </div>
 
@@ -492,7 +492,7 @@ const FLUGPLATZ_BY_SELLER = [
     [/Paderborn/i, 'EDLP'],
     [/Dortmund/i, 'EDLW'],
     [/Osnabr/i, 'EDWO'],
-    [/Damme/i, 'EDWC'],
+    [/Damme|Verke?hrslandeplatz Betrieb/i, 'EDWC'],
     [/Borkenberge/i, 'EDLB'],
     [/Stadtlohn/i, 'EDLS'],
     [/Atterheide/i, 'EDWO'],
@@ -608,7 +608,7 @@ function analyzeKontoauszug(text) {
                 kontoOriginal: umgeschluesselt[idx] || '',
                 wer: (cols[headerMap['Wer?']] || '').trim(),
                 vwz: vwz2,
-                rechnungsnummer: extractRechnungsnummer(vwz2),
+                rechnungsnummer: extractRechnungsnummern(vwz2).join(', '),
             };
             (WEITER_KONTEN.includes(b) ? weiterRows : tankRows).push(entry);
         }
@@ -641,6 +641,26 @@ function analyzeKontoauszug(text) {
  *   "Nr.0037102626/16.9.2026"    → 37102626 (DFS, führende Nullen weg)
  *   "/INV/0340722403 11.10.2026" → 340722403 (Air BP)
  */
+/**
+ * Alle Rechnungsnummern aus einem Verwendungszweck, z. B. Damme:
+ *   "KD 16318 RNR 2026002724, RNR 202600 2931ABWA+…" → ["2026002724", "2026002931"]
+ * (Leerzeichen innerhalb der Nummer stammen aus dem Zeilenumbruch der Bank.)
+ * Ohne RNr-Kennzeichen: Fallback auf extractRechnungsnummer (DFS, Air BP, …).
+ */
+function extractRechnungsnummern(vwz) {
+    const treffer = [...String(vwz).matchAll(/\bR(?:E-?)?NR\.?\s*:?\s*0*(\d(?:[\d ]*\d)?)/gi)]
+        .map(m => m[1].replace(/\s/g, ''))
+        .filter(n => n.length >= 4);
+    if (treffer.length) return [...new Set(treffer)];
+    const einzeln = extractRechnungsnummer(vwz);
+    return einzeln ? [einzeln] : [];
+}
+
+/** Rechnungsnummern einer Kontoauszug-Zeile (Feld kann mehrere, durch Komma getrennt, enthalten). */
+function rnrListe(row) {
+    return String(row.rechnungsnummer || '').split(/[,;\s]+/).map(n => n.replace(/^0+(?=\d)/, '')).filter(Boolean);
+}
+
 function extractRechnungsnummer(vwz) {
     let m = vwz.match(/RNr\.\s*(\d+)/i);
     if (m) return m[1];
@@ -1395,6 +1415,46 @@ function parseQuickReportsLines(lines) {
     return { typ: 'quickreports', rnr: rnrM[1], steller: absender, icao, brutto: parseGermanAmount(totM[1]), positionen };
 }
 
+/**
+ * Verkehrslandeplatz Damme (EDWC), PDF ohne XML. Einzelaufstellung mit Bruttopreisen:
+ *   "DEOMV MTOW 1157 kg VFR Landing 12.10.2026 08:09 UTC"
+ *   "Motorflugzeuge und Hubschrauber - MTOW bis 1200kg 1 9,00 EUR 9,00 EUR 19 %"
+ * Netto-Einzelpreis = Brutto / (1 + USt), damit positionBrutto wieder den Bruttobetrag ergibt.
+ */
+function parseDammeLines(lines) {
+    const all = lines.join('\n');
+    const rnrM = all.match(/Rechnung Nr\.:\s*(\d{6,})/);
+    const icaoM = all.match(/ICAO:\s*([A-Z]{4})/);
+    const totals = [...all.matchAll(/Brutto Gesamt:?\s*([\d.]+,\d{2})\s*EUR/g)];
+    if (!rnrM || !totals.length) throw new Error('Damme: Rechnungsnummer oder Bruttobetrag nicht gefunden.');
+    const icao = icaoM ? icaoM[1] : 'EDWC';
+    const kopfRe = /^([A-Z]{1,2}-?[A-Z0-9]{3,4})\s+MTOW\s+.*?\b(Landing|Departure|Touch[\w-]*|Go[\w-]*|Parking|\w+)\s+(\d{2}\.\d{2}\.\d{4})\s+(\d{1,2}:\d{2})\s*UTC$/i;
+    const preisRe = /^(.+?)\s+(\d+)\s+([\d.]+,\d{2})\s*EUR\s+([\d.]+,\d{2})\s*EUR\s+(\d+(?:,\d+)?)\s*%$/;
+    const positionen = [];
+    let kopf = null;
+    for (const line of lines) {
+        let m;
+        if ((m = line.match(kopfRe))) { kopf = m; continue; }
+        if (kopf && (m = line.match(preisRe))) {
+            const [, bez, menge, bruttoPreis, , ust] = m;
+            const ustSatz = parseGermanAmount(ust) / 100;
+            const istLandung = /Landing|Touch/i.test(kopf[2]);
+            positionen.push({
+                pos: positionen.length + 1,
+                art: istLandung ? 'LDG' : classifyPosition(bez),
+                kz: normalizeKennzeichen(kopf[1]),
+                datum: kopf[3], zeitVon: istLandung ? '' : kopf[4].padStart(5, '0'), zeitBis: istLandung ? kopf[4].padStart(5, '0') : '',
+                icao, route: '', menge: parseInt(menge),
+                einzelpreis: parseGermanAmount(bruttoPreis) / (1 + ustSatz), ustSatz, dwd: 0,
+                bezeichnung: `${kopf[2]} ${bez}`.trim(), kraftstoffSorte: kraftstoffSorte(bez), liter: 0,
+            });
+            kopf = null;
+        }
+    }
+    if (positionen.length === 0) throw new Error('Damme: keine Positionen in der Einzelaufstellung gefunden.');
+    return { typ: 'damme', rnr: rnrM[1], steller: 'Verkehrslandeplatz Damme', icao, brutto: parseGermanAmount(totals[totals.length - 1][1]), positionen };
+}
+
 /** OCR-Zahl mit Dezimalpunkt ("13.74", "1 .64", "54-96") → Zahl */
 const parseOcrAmount = (s) => parseFloat(String(s).replace(/\s/g, '').replace(/[-,]/g, '.'));
 
@@ -1546,6 +1606,9 @@ async function parseRechnungPdf(arrayBuffer) {
     if (/BP Europa SE|Air BP/.test(all) && /Carnet|Lieferort/.test(all)) {
         return finishRechnung(parseAirBpLines(lines));
     }
+    if (/Verkehrslandeplatz Damme|ICAO:\s*EDWC/.test(all) && /Einzelaufstellung/.test(all)) {
+        return finishRechnung(parseDammeLines(lines));
+    }
     if (/\/\/Landung:/.test(all) && /Gesamt \(Brutto\)/.test(all)) {
         return finishRechnung(parseQuickReportsLines(lines));
     }
@@ -1571,26 +1634,43 @@ function weiterAlleRows() {
     return [...(d.weiterRows || []), ...(d.tankRows || [])];
 }
 
-/** Status einer Zeile: 'skip' | 'nopdf' | 'mismatch' | 'ok' (+ Rechnung, Differenz). */
+/**
+ * Status einer Zeile: 'skip' | 'nopdf' | 'unvollstaendig' | 'deckblatt' | 'mismatch' | 'unplausibel' | 'ok'.
+ * Eine Abbuchung kann mehrere Rechnungen bezahlen (z. B. Damme: "RNR 2026002724, RNR 2026002931");
+ * dann muss die Summe aller Rechnungen dem Kontoauszug-Betrag entsprechen.
+ * Rückgabe: res (verwendete Rechnungen), re (= res[0]), fehlend (RNr ohne PDF), diff.
+ */
 function weiterRowStatus(r) {
     if (state.weiterSkip[r.rowIndex]) return { status: 'skip' };
-    const primary = r.rechnungsnummer ? state.rechnungen[r.rechnungsnummer] : null;
-    if (!primary) return { status: 'nopdf' };
-    if (primary.nurDeckblatt) return { status: 'deckblatt', re: primary };
+    const nummern = rnrListe(r);
+    const primaries = nummern.map(n => state.rechnungen[n]);
+    const fehlend = nummern.filter((n, i) => !primaries[i]);
+    const vorhanden = primaries.filter(Boolean);
+    if (vorhanden.length === 0) return { status: 'nopdf', fehlend };
+    if (fehlend.length) return { status: 'unvollstaendig', res: vorhanden, re: vorhanden[0], fehlend };
+    const deck = vorhanden.find(v => v.nurDeckblatt);
+    if (deck) return { status: 'deckblatt', res: vorhanden, re: deck, fehlend };
     // PDF und XML derselben Rechnung können abweichen (z. B. Borkenberge 51,00 vs. 50,98 €):
-    // die Variante nehmen, deren Betrag zum Kontoauszug passt.
-    const varianten = [primary, ...(primary.alternativen || [])];
-    const re = varianten.find(v => Math.abs(roundCent(Math.abs(r.betrag) - v.brutto)) < 0.005) || primary;
-    const diff = roundCent(Math.abs(r.betrag) - re.brutto);
-    if (Math.abs(diff) >= 0.005) return { status: 'mismatch', re, diff };
+    // die Kombination der Varianten nehmen, deren Summe zum Kontoauszug passt.
+    const soll = Math.abs(r.betrag);
+    let kombis = [[]];
+    for (const p of vorhanden) {
+        const varianten = [p, ...(p.alternativen || [])];
+        kombis = kombis.flatMap(k => varianten.map(v => [...k, v])).slice(0, 64);
+    }
+    const summe = (k) => roundCent(k.reduce((s, v) => s + v.brutto, 0));
+    const res = kombis.find(k => Math.abs(roundCent(soll - summe(k))) < 0.005) || vorhanden;
+    const diff = roundCent(soll - summe(res));
+    if (Math.abs(diff) >= 0.005) return { status: 'mismatch', res, re: res[0], diff, fehlend };
     // Positionen müssen den Rechnungsbetrag ergeben – sonst wurde eine Position nicht erkannt
-    if (!re.plausibel) return { status: 'unplausibel', re, diff };
-    return { status: 'ok', re, diff };
+    const unpl = res.find(v => !v.plausibel);
+    if (unpl) return { status: 'unplausibel', res, re: unpl, diff, fehlend };
+    return { status: 'ok', res, re: res[0], diff, fehlend };
 }
 
 function onWeiterReNrChange(rowIndex, value) {
     const row = weiterAlleRows().find(r => r.rowIndex === rowIndex);
-    if (row) row.rechnungsnummer = value.trim().replace(/^0+(?=\d)/, '');
+    if (row) row.rechnungsnummer = rnrListe({ rechnungsnummer: value }).join(', ');
     renderWeiterStatus();
 }
 
@@ -1609,17 +1689,20 @@ function renderWeiterStatus() {
             badge = '<span style="color:#999">nicht weiterberechnen – nur Zahlung wird gebucht</span>';
         } else if (st.status === 'nopdf') {
             badge = '<span style="color:#999">kein PDF – nur Zahlung wird gebucht</span>';
+        } else if (st.status === 'unvollstaendig') {
+            badge = `<span class="verify-badge fail">❌ Rechnung ${st.fehlend.join(', ')} fehlt – bitte mit hochladen oder „überspringen“ (${st.res.length} von ${st.res.length + st.fehlend.length} vorhanden)</span>`;
         } else if (st.status === 'deckblatt') {
             badge = '<span class="verify-badge fail">⚠️ nur Deckblatt der Sammelrechnung – bitte die Anlage (Einzelaufstellung) mit hochladen</span>';
         } else if (st.status === 'unplausibel') {
-            badge = `<span class="verify-badge fail">❌ Positionen ergeben ${formatGermanAmount(st.re.summePositionen)} €, Rechnung ${formatGermanAmount(st.re.brutto)} € – nicht alle Positionen erkannt. Bitte überspringen und manuell buchen.</span>`;
+            badge = `<span class="verify-badge fail">❌ RNr. ${st.re.rnr}: Positionen ergeben ${formatGermanAmount(st.re.summePositionen)} €, Rechnung ${formatGermanAmount(st.re.brutto)} € – nicht alle Positionen erkannt. Bitte überspringen und manuell buchen.</span>`;
         } else if (st.status === 'mismatch') {
-            badge = `<span class="verify-badge fail">❌ Rechnung ${formatGermanAmount(st.re.brutto)} € ≠ Kontoauszug ${formatGermanAmount(r.betrag)} €</span>`;
+            const sumRe = roundCent(st.res.reduce((s, v) => s + v.brutto, 0));
+            badge = `<span class="verify-badge fail">❌ ${st.res.length > 1 ? `${st.res.length} Rechnungen zusammen` : 'Rechnung'} ${formatGermanAmount(sumRe)} € ≠ Kontoauszug ${formatGermanAmount(r.betrag)} €</span>`;
         } else {
-            const n = st.re.positionen.length;
-            const typ = { dfs: 'DFS', zugferd: 'ZUGFeRD', xrechnung: 'XRechnung', airbp: 'Air BP', quickreports: 'PDF', stadtlohn: 'Stadtlohn (Scan)' }[st.re.typ] || st.re.typ;
-            badge = `<span class="verify-badge ok">✅ ${typ} · ${n} Pos. · Betrag stimmt</span>`
-                + (st.re.plausibel ? '' : ` <span style="color:#856404">⚠️ Positionen ergeben ${formatGermanAmount(st.re.summePositionen)} €</span>`);
+            const n = st.res.reduce((s, v) => s + v.positionen.length, 0);
+            const typen = [...new Set(st.res.map(v => ({ dfs: 'DFS', zugferd: 'ZUGFeRD', xrechnung: 'XRechnung', airbp: 'Air BP', quickreports: 'PDF', stadtlohn: 'Stadtlohn (Scan)', damme: 'Damme-PDF' }[v.typ] || v.typ)))].join('/');
+            const anzRe = st.res.length > 1 ? `${st.res.length} Rechnungen · ` : '';
+            badge = `<span class="verify-badge ok">✅ ${typen} · ${anzRe}${n} Pos. · Betrag stimmt</span>`;
         }
         el.innerHTML = st.status === 'ok' ? renderWeiterDetails(computeWeiterRow(r), badge) : badge;
     }
@@ -1643,7 +1726,7 @@ function renderWeiterDetails(w, badge) {
     const legs = state.bordbuchLegs || [];
     const rows = w.details.map(d => {
         const p = d.p, a = d.a;
-        const key = `${w.re.rnr}/${p.pos}`;
+        const key = `${d.re.rnr}/${p.pos}`;
         const ov = state.weiterOverrides[key] || '';
         const was = p.art === 'LDG' ? `${p.icao} ${p.menge} Ldg` : p.art === 'DFS' ? `DFS ${p.route}` : p.art === 'KRAFTSTOFF' ? `${p.icao} ${p.kraftstoffSorte || 'Kraftstoff'} ${formatGermanAmount(p.liter || p.menge)} l` : escapeHtml(p.bezeichnung);
         let wer, color = '#155724';
@@ -1671,7 +1754,7 @@ function renderWeiterDetails(w, badge) {
                 onchange="onWeiterOverride('${key}', this.value.trim() ? 'K:' + this.value.trim() : '')">`;
         }
         return `<div class="inv-pos">
-            <span class="p-dat">${p.datum.slice(0, 6)} ${p.kz}</span>
+            <span class="p-dat">${p.datum.slice(0, 6)} ${p.kz}${w.res.length > 1 ? `<div class="sub">RNr. ${d.re.rnr}</div>` : ''}</span>
             <span class="p-was sub">${was}</span>
             <span class="p-wer" style="color:${color}">${wer}</span>
             <span class="p-sel">${select}</span>
@@ -1724,7 +1807,7 @@ async function handleRechnungPdfs(fileList) {
     area.className = 'upload-area';
     verifyEl.innerHTML = '<span style="color:#888;font-size:0.88em">Lese PDFs …</span>';
 
-    const bekannteRNr = new Set(weiterAlleRows().map(r => r.rechnungsnummer).filter(Boolean));
+    const bekannteRNr = new Set(weiterAlleRows().flatMap(rnrListe));
     const meldungen = [];
     const infos = [];   // Rechnungen ohne Abbuchung in diesem Kontoauszug – harmlos, werden ignoriert
     for (const file of Array.from(fileList)) {
@@ -1915,22 +1998,23 @@ function assignFromLeg(p, leg, kandidaten) {
 function computeWeiterRow(r) {
     const st = weiterRowStatus(r);
     if (st.status !== 'ok') return null;
-    const re = st.re;
     const legs = state.bordbuchLegs;
     const haben = r.konto;
 
-    const posBrutto = re.positionen.map(positionBrutto);
-    const adjusted  = distributeWithLargestRemainder(posBrutto, re.brutto);
-
-    const details = re.positionen.map((p, i) => {
-        const a = assignPosition(re, p, legs);
-        const betrag = adjusted[i];
-        let teilBetraege = [];
-        if (!a.offen) {
-            const anteile = a.teile.map(t => t.anteil);
-            teilBetraege = a.teile.length > 1 ? distributeWithLargestRemainder(anteile.map(x => x * betrag), betrag) : [betrag];
-        }
-        return { p, a, betrag, teilBetraege, korrektur: roundCent(betrag - posBrutto[i]) };
+    // Je Rechnung: Positionen per Largest-Remainder auf deren Rechnungsbetrag ausgleichen
+    const details = st.res.flatMap(re => {
+        const posBrutto = re.positionen.map(positionBrutto);
+        const adjusted  = distributeWithLargestRemainder(posBrutto, re.brutto);
+        return re.positionen.map((p, i) => {
+            const a = assignPosition(re, p, legs);
+            const betrag = adjusted[i];
+            let teilBetraege = [];
+            if (!a.offen) {
+                const anteile = a.teile.map(t => t.anteil);
+                teilBetraege = a.teile.length > 1 ? distributeWithLargestRemainder(anteile.map(x => x * betrag), betrag) : [betrag];
+            }
+            return { re, p, a, betrag, teilBetraege, korrektur: roundCent(betrag - posBrutto[i]) };
+        });
     });
 
     const gruppen = new Map();
@@ -1940,8 +2024,8 @@ function computeWeiterRow(r) {
             if (t.soll === haben) return; // Tankkarte: bereits auf dem richtigen Konto
             const kz = t.kz || d.p.kz;
             const datum = d.a.leg ? d.a.leg.datum : d.p.datum; // Flugdatum laut Bordbuch (korrigiert OCR-Datumsfehler)
-            const k = [t.soll, datum, d.p.icao, kz, d.p.art, t.zuord].join('|');
-            if (!gruppen.has(k)) gruppen.set(k, { soll: t.soll, haben, name: t.name, zuord: t.zuord, art: d.p.art, datum, icao: d.p.icao, kz, ldg: 0, menge: 0, liter: 0, betrag: 0, routes: [], sorte: d.p.kraftstoffSorte, bez: d.p.bezeichnung, unsicher: false });
+            const k = [t.soll, datum, d.p.icao, kz, d.p.art, t.zuord, d.re.rnr].join('|');
+            if (!gruppen.has(k)) gruppen.set(k, { rnr: d.re.rnr, soll: t.soll, haben, name: t.name, zuord: t.zuord, art: d.p.art, datum, icao: d.p.icao, kz, ldg: 0, menge: 0, liter: 0, betrag: 0, routes: [], sorte: d.p.kraftstoffSorte, bez: d.p.bezeichnung, unsicher: false });
             const g = gruppen.get(k);
             g.betrag = roundCent(g.betrag + d.teilBetraege[j]);
             if (d.p.art === 'LDG') g.ldg += d.p.menge;
@@ -1954,13 +2038,13 @@ function computeWeiterRow(r) {
 
     const umbuchung = TREIBSTOFF_KONTEN.includes(haben);
     const buchungen = [...gruppen.values()].map(g => {
-        const text = weiterBuchungstext(g, re.rnr, umbuchung);
-        return { ...g, text, textLang: weiterBuchungstextLang(g, re.rnr, umbuchung) };
+        const text = weiterBuchungstext(g, g.rnr, umbuchung);
+        return { ...g, text, textLang: weiterBuchungstextLang(g, g.rnr, umbuchung) };
     }).sort((a, b) => ymdKey(a.datum).localeCompare(ymdKey(b.datum)) || a.soll.localeCompare(b.soll));
 
     const offen = details.filter(d => d.a.offen);
     return {
-        row: r, re, details, buchungen,
+        row: r, res: st.res, re: st.res[0], details, buchungen,
         summeVerteilt: roundCent(buchungen.reduce((s, b) => s + b.betrag, 0)),
         summeOffen: roundCent(offen.reduce((s, d) => s + d.betrag, 0)),
         offen,
@@ -2047,7 +2131,7 @@ function weiterBuchungstextLang(g, rnr, umbuchung) {
  * ICAO aus der hochgeladenen Rechnung, sonst aus dem Empfänger im Kontoauszug; DFS-Bescheide → "DFS".
  */
 function flugplatzKennung(row) {
-    const re = row.rechnungsnummer ? state.rechnungen[row.rechnungsnummer] : null;
+    const re = rnrListe(row).map(n => state.rechnungen[n]).find(Boolean) || null;
     if (re && re.typ === 'dfs') return 'DFS';
     if (re && re.icao) return re.icao;
     if (/DFS|Flugsicherung/i.test(row.wer)) return 'DFS';
@@ -2115,7 +2199,7 @@ function renderWeiterReport(results) {
         <tr><td colspan="4" style="${td};font-weight:600">${alle.length} Buchungen</td><td style="${td};text-align:right;font-weight:600;white-space:nowrap">${formatGermanAmount(summe)} €</td></tr>
         </table>`;
 
-    const offen = results.flatMap(w => w.offen.map(o => ({ ...o, rnr: w.re.rnr, konto: w.row.konto })));
+    const offen = results.flatMap(w => w.offen.map(o => ({ ...o, rnr: o.re.rnr, konto: w.row.konto })));
     if (offen.length) {
         html += `<h3 style="font-size:1.0em;color:#c0392b;margin:16px 0 6px">OFFEN – bleibt auf dem Verrechnungskonto</h3>
             <table style="width:100%;border-collapse:collapse;background:#fff5f5">
@@ -2279,6 +2363,26 @@ function runSelfTests() {
     eq('MoneyMoney-PDF → CSV', [mmPdf.length, mmPdf[0], mmPdf[1], mmPdf[2], calcMmSum(mmPdf.join('\n'))], [4, MM_CSV_HEADER,
         'Mustermann, Max;10000 MFM Flugvorauszahlung monatlich 80,00 Mitgliedsbeitrag monatlich 50,00;DE00123456789012345678;TESTDEFFXXX;130,00;EUR;Basis-Lastschrift;Erst-/Folgelastschrift;1000001;01.01.14',
         'Musterfrau, Erika;10001 MFM Mitgliedsbeitrag / Mon;DE00987654321098765432;;15,00;EUR;Basis-Lastschrift;Erst-/Folgelastschrift;1000101;06.07.25', 145]);
+
+    eq('Mehrere RNr. im Verwendungszweck', [
+        extractRechnungsnummern('KD 16318 RNR 2026002724, RNR 202600 2931ABWA+Verkerslandeplatz Betriebs GmbH'),
+        extractRechnungsnummern('KD 16318 RNR 2026002996ABWA+Verkerslandeplatz Betriebs GmbH'),
+        extractRechnungsnummern('RNr. 202600002022 RDat. 30.09.2026 KNr.11336'),
+        extractRechnungsnummern('Nr.0037102626/16.9.2026'),
+        rnrListe({ rechnungsnummer: '2026002724, 02026002931' }),
+    ], [['2026002724', '2026002931'], ['2026002996'], ['202600002022'], ['37102626'], ['2026002724', '2026002931']]);
+    const dm = finishRechnung(parseDammeLines([
+        'Verkehrslandeplatz Damme Betriebsgesellschaft mbH Am Flugplatz 849401 Damme Rechnung Nr.: 2026002931',
+        'ICAO: EDWC',
+        'Einzelaufstellung',
+        'DEOMV MTOW 1157 kg VFR Landing 12.10.2026 08:09 UTC',
+        'Motorflugzeuge und Hubschrauber - MTOW bis 1200kg 1 9,00 EUR 9,00 EUR 19 %',
+        'DEPGT MTOW 1383 kg VFR Landing 07.10.2026 15:45 UTC',
+        'Motorflugzeuge und Hubschrauber Schulung - MTOW bis 1400kg 1 8,00 EUR 8,00 EUR 19 %',
+        'Brutto Gesamt 17,00 EUR',
+    ]));
+    eq('Damme PDF', [dm.rnr, dm.icao, dm.brutto, dm.positionen.length, dm.positionen[0].kz, dm.positionen[0].zeitBis, dm.positionen[1].art, dm.summePositionen, dm.plausibel],
+        ['2026002931', 'EDWC', 17, 2, 'D-EOMV', '08:09', 'LDG', 17, true]);
 
     const failed = results.filter(r => !r.ok);
     console.table(results.map(r => ({ test: r.name, ok: r.ok })));
@@ -2521,7 +2625,7 @@ function updateConvertBtn() {
     const mmOk = moneymoneyRows.length === 0 || state.mmVerified.slice(0, moneymoneyRows.length).every(v => v);
     const acOk = aeroclubRows.length === 0 || state.aeroclubCsvVerified;
     // Weiterberechnung: nur Rechnungen mit abweichendem Betrag blockieren (Zeile kann übersprungen werden)
-    const blockierend = weiterAlleRows().filter(r => ['mismatch', 'unplausibel'].includes(weiterRowStatus(r).status));
+    const blockierend = weiterAlleRows().filter(r => ['mismatch', 'unplausibel', 'unvollstaendig'].includes(weiterRowStatus(r).status));
     const weiterOk = blockierend.length === 0;
     document.getElementById('convertBtn').disabled = !(mmOk && acOk && weiterOk);
 
@@ -2538,7 +2642,7 @@ function updateConvertBtn() {
     }
     for (const r of blockierend) {
         const st = weiterRowStatus(r);
-        gruende.push(`${r.wer || 'Rechnung'} RNr. ${r.rechnungsnummer}: ${st.status === 'mismatch' ? 'Betrag weicht vom Kontoauszug ab' : 'nicht alle Positionen erkannt'} – korrigieren oder „überspringen“`);
+        gruende.push(`${r.wer || 'Rechnung'} RNr. ${r.rechnungsnummer}: ${st.status === 'mismatch' ? 'Betrag weicht vom Kontoauszug ab' : st.status === 'unvollstaendig' ? `Rechnung ${st.fehlend.join(', ')} fehlt` : 'nicht alle Positionen erkannt'} – korrigieren oder „überspringen“`);
     }
     let hint = document.getElementById('convertHint');
     if (!hint) {
@@ -2618,7 +2722,7 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
                     <span>${r.datum}</span>
                     <span style="color:#888" ${r.kontoOriginal ? `title="im Kontoauszug ${r.kontoOriginal}, umgeschlüsselt auf ${r.konto}"` : ''}>${r.konto}${r.kontoOriginal ? `<div style="font-size:0.8em;color:#b08900;text-decoration:line-through">${r.kontoOriginal}</div>` : ''}</span>
                     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(r.wer)}">${escapeHtml(r.wer) || '–'}</span>
-                    <span style="color:#888;white-space:nowrap">RNr. <input type="text" value="${escapeHtml(r.rechnungsnummer)}" placeholder="?" onchange="onWeiterReNrChange(${r.rowIndex}, this.value)"></span>
+                    <span style="color:#888;white-space:nowrap">RNr. <input type="text" value="${escapeHtml(r.rechnungsnummer)}" placeholder="?" title="Mehrere Rechnungsnummern mit Komma trennen" onchange="onWeiterReNrChange(${r.rowIndex}, this.value)"></span>
                     <span class="amt">${formatGermanAmount(r.betrag)} €</span>
                     <label class="skip"><input type="checkbox" ${state.weiterSkip[r.rowIndex] ? 'checked' : ''} onchange="onWeiterSkip(${r.rowIndex}, this.checked)"> überspringen</label>
                 </div>
