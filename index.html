@@ -298,6 +298,15 @@
         .inv-offen-sum { padding: 6px 14px; color: #c0392b; font-weight: 600; border-top: 1px solid #f0f1f5; }
         .inv-group-title { font-size: 0.85em; color: #888; margin: 14px 0 2px; text-transform: uppercase; letter-spacing: 0.04em; }
 
+        /* Ein zentrales Upload-Feld: die alten Felder je Abschnitt bleiben nur als Statusträger im DOM */
+        #chargesContainer .upload-area { display: none !important; }
+        .datei-row { display: flex; gap: 10px; align-items: center; padding: 4px 2px; font-size: 0.88em; border-bottom: 1px solid #f0f1f5; }
+        .datei-row .typ { flex: none; min-width: 150px; padding: 1px 8px; border-radius: 10px; background: #eef1fb; color: #4a56a6; font-size: 0.92em; text-align: center; }
+        .datei-row .typ.unbekannt { background: #fdecea; color: #b03a2e; }
+        .datei-row .typ.wartet { background: #fff8e1; color: #856404; }
+        .datei-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #444; }
+        .datei-row .hinweis { color: #888; font-size: 0.92em; }
+
         @media (max-width: 1000px) {
             .inv-pos { grid-template-columns: 110px minmax(0,1fr) 80px;
                        grid-template-areas: "dat wer amt" "was sel sel"; row-gap: 4px; }
@@ -317,103 +326,44 @@
     <h1>🛩️ MFM CSV Converter</h1>
     <p class="subtitle">Kontoauszug + MoneyMoney → Finesse Buchhaltung</p>
 
-    <!-- ===== MODE SELECTION ===== -->
-    <div class="step-content active" id="stepMode">
-        <h2>Modus wählen</h2>
-        <div class="mode-grid">
-            <div class="mode-card" id="modeCardKontoauszug">
-                <div class="mode-card-icon">🏦</div>
-                <div class="mode-card-title">Kontoauszug + MoneyMoney</div>
-                <div class="mode-card-desc">Sammeleinzüge aus Kontoauszug mit MoneyMoney-Exporten abgleichen</div>
-            </div>
-            <div class="mode-card" id="modeCardMM">
-                <div class="mode-card-icon">📄</div>
-                <div class="mode-card-title">Nur MoneyMoney</div>
-                <div class="mode-card-desc">Einzelnen MoneyMoney-Export mit frei wählbarem Buchungsdatum importieren</div>
-            </div>
-        </div>
-    </div>
+    <!-- ===== DATEIEN (ein Upload-Feld, Typ wird automatisch erkannt) ===== -->
+    <div class="step-content active" id="stepUpload">
+        <h2>Dateien hochladen</h2>
+        <p style="color:#666;font-size:0.92em;margin-bottom:10px">
+            Alles in ein Feld ziehen – auch nach und nach: Kontoauszug, MoneyMoney-Exporte (CSV oder Lastschrift-PDF),
+            Aeroclub-Pivot-CSV, Bordbuch (xlsx) und Rechnungen (PDF, XML oder Foto). Der Converter erkennt selbst, was was ist.
+        </p>
 
-    <!-- Step indicator (Kontoauszug mode) -->
-    <div class="step-nav" id="stepNav" style="display:none">
-        <div class="step-nav-item">
-            <div class="step-dot active" id="dot1">1</div>
-            <div class="step-label active" id="lbl1">Kontoauszug</div>
+        <div class="upload-area" id="uploadAreaAll">
+            <div class="upload-icon">📥</div>
+            <div class="upload-text">Dateien hier ablegen oder klicken</div>
+            <input type="file" id="fileInputAll" class="file-input" multiple
+                   accept=".csv,.pdf,.xml,.xlsx,.xls,.jpg,.jpeg,.png" />
         </div>
-        <div class="step-line"></div>
-        <div class="step-nav-item">
-            <div class="step-dot" id="dot2">2</div>
-            <div class="step-label" id="lbl2">Belege</div>
-        </div>
-        <div class="step-line"></div>
-        <div class="step-nav-item">
-            <div class="step-dot" id="dot3">3</div>
-            <div class="step-label" id="lbl3">Download</div>
-        </div>
-    </div>
-
-    <!-- ===== STEP 1: Kontoauszug ===== -->
-    <div class="step-content" id="step1">
-        <h2>Schritt 1: Kontoauszug hochladen</h2>
-
-        <div class="upload-area" id="uploadArea1">
-            <div class="upload-icon">📋</div>
-            <div class="upload-text">kontoauszug.csv hier ablegen oder klicken</div>
-            <input type="file" id="fileInput1" class="file-input" accept=".csv" />
-        </div>
-
-        <div id="fileInfo1" class="info-box" style="display:none">
-            <strong>Datei:</strong> <span id="fileName1"></span> &nbsp;
-            <strong>Größe:</strong> <span id="fileSize1"></span>
-        </div>
+        <div id="dateiListe"></div>
 
         <div id="analysisResult" class="analysis-box" style="display:none">
             <div class="box-title" id="analysisTitle">✅ Einzüge erkannt</div>
             <div id="chargeList"></div>
         </div>
 
-        <div id="step1Status" class="status" style="display:none"></div>
-
-        <div class="btn-row">
-            <button id="step1BackBtn" class="btn btn-secondary">← Zurück</button>
-            <button id="nextBtn" class="btn" disabled>Weiter →</button>
+        <!-- Ohne Kontoauszug: nur MoneyMoney importieren -->
+        <div id="mmOnlyBox" class="analysis-box" style="display:none">
+            <div class="box-title">Nur MoneyMoney (kein Kontoauszug hochgeladen)</div>
+            <div id="mmOnlyInfo" style="font-size:0.9em;color:#555;margin:4px 0 8px"></div>
+            <div class="date-row">
+                <label for="mmOnlyDate">Buchungsdatum:</label>
+                <input type="date" id="mmOnlyDate" class="date-input" />
+            </div>
         </div>
-    </div>
-
-    <!-- ===== STEP 2: MoneyMoney ===== -->
-    <div class="step-content" id="step2">
-        <h2>Schritt 2: Belege hochladen</h2>
-        <p style="color:#666;font-size:0.92em;margin-bottom:4px">
-            Bitte die passenden Belege hochladen.
-            Die Summen werden automatisch gegen den Kontoauszug-Betrag geprüft.
-        </p>
 
         <div id="chargesContainer"></div>
 
         <div id="step2Status" class="status" style="display:none"></div>
 
         <div class="btn-row">
-            <button id="backBtn" class="btn btn-secondary">← Zurück</button>
+            <button id="restartBtn1" class="btn btn-secondary">Neu starten</button>
             <button id="convertBtn" class="btn" disabled>Konvertieren</button>
-        </div>
-    </div>
-
-    <!-- ===== STEP MM-ONLY ===== -->
-    <div class="step-content" id="stepMMOnly">
-        <h2>MoneyMoney Import</h2>
-        <div class="date-row">
-            <label for="mmOnlyDate">Buchungsdatum:</label>
-            <input type="date" id="mmOnlyDate" class="date-input" />
-        </div>
-        <div class="upload-area" id="uploadAreaMM">
-            <div class="upload-icon">📄</div>
-            <div class="upload-text">MoneyMoney-Export (CSV oder Lastschrift-PDF) hier ablegen oder klicken</div>
-            <input type="file" id="fileInputMM" class="file-input" accept=".csv,.pdf" />
-        </div>
-        <div id="stepMMStatus" class="status" style="display:none"></div>
-        <div class="btn-row">
-            <button id="mmBackBtn" class="btn btn-secondary">← Zurück</button>
-            <button id="mmConvertBtn" class="btn" disabled>Konvertieren</button>
         </div>
     </div>
 
@@ -427,13 +377,14 @@
             <a id="downloadBtn" class="btn btn-success" download="import-ameavia.csv">⬇️ Download import-ameavia.csv</a>
         </div>
         <div class="btn-row-center">
-            <button id="restartBtn" class="btn btn-secondary">← Neu starten</button>
+            <button id="backToUploadBtn" class="btn btn-secondary">← Zurück zu den Dateien</button>
+            <button id="restartBtn" class="btn btn-secondary">Neu starten</button>
         </div>
     </div>
 
     <div class="footer">
         Verarbeitung erfolgt lokal in Ihrem Browser – keine Daten werden übertragen<br>
-        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:22</span>
+        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:26</span>
     </div>
 </div>
 
@@ -2757,51 +2708,161 @@ function hideStatus(elId) {
 }
 
 function setStep(step) {
-    ['Mode', 'MMOnly', '1', '2', '3'].forEach(s => {
-        const el = document.getElementById(`step${s}`);
-        if (el) el.classList.toggle('active', s === String(step));
+    ['Upload', '3'].forEach(st => {
+        const el = document.getElementById(`step${st}`);
+        if (el) el.classList.toggle('active', st === String(step));
     });
-    const isKontoauszugStep = [1, 2, 3].includes(step);
-    document.getElementById('stepNav').style.display = isKontoauszugStep ? '' : 'none';
-    if (isKontoauszugStep) {
-        [1, 2, 3].forEach(s => {
-            const dot = document.getElementById(`dot${s}`);
-            const lbl = document.getElementById(`lbl${s}`);
-            dot.className = 'step-dot' + (s < step ? ' done' : s === step ? ' active' : '');
-            lbl.className = 'step-label' + (s < step ? ' done' : s === step ? ' active' : '');
-        });
-    }
 }
 
 // ================================================================
-// Mode selection
+// Ein Upload-Feld: Dateityp am Inhalt erkennen und an die passende Verarbeitung geben
 // ================================================================
 
-document.getElementById('modeCardKontoauszug').addEventListener('click', () => {
-    state.mode = 'kontoauszug';
-    setStep(1);
-});
+/** Alle hochgeladenen Dateien: { file, typ, hinweis } – Schlüssel Name+Größe+Änderungsdatum */
+const dateiPool = new Map();
+const dateiKey = (f) => `${f.name}|${f.size}|${f.lastModified}`;
 
-document.getElementById('modeCardMM').addEventListener('click', () => {
-    state.mode = 'mmonly';
-    setStep('MMOnly');
-});
+const TYP_LABEL = {
+    kontoauszug: 'Kontoauszug', moneymoney: 'MoneyMoney-Export', aeroclub: 'Aeroclub-CSV',
+    bordbuch: 'Bordbuch', rechnung: 'Rechnung / Beleg', unbekannt: 'nicht erkannt',
+};
 
-// MM-Only: back button
-document.getElementById('mmBackBtn').addEventListener('click', () => {
+/** Erkennt den Dateityp am Inhalt (nicht am Namen). */
+async function dateiTypErkennen(file) {
+    const name = file.name.toLowerCase();
+    if (/\.(xlsx|xls)$/.test(name)) return 'bordbuch';
+    if (/\.(xml|jpe?g|png)$/.test(name) || /^image\//.test(file.type)) return 'rechnung';
+    if (/\.csv$/.test(name) || file.type === 'text/csv') {
+        const kopf = (await file.slice(0, 4000).text()).replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
+        if (/Buchhaltung/.test(kopf) && /Betrag2/.test(kopf)) return 'kontoauszug';
+        if (/^Name;Verwendungszweck;/.test(kopf) || (/Verwendungszweck/.test(kopf) && /Mandatsreferenz/.test(kopf))) return 'moneymoney';
+        if (/Rechnungsnummer/.test(kopf) && /Schl(ü|ue)ssel/.test(kopf)) return 'aeroclub';
+        return 'unbekannt';
+    }
+    if (/\.pdf$/.test(name) || file.type === 'application/pdf') {
+        try {
+            const pdfDoc = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+            const tc = await (await pdfDoc.getPage(1)).getTextContent();
+            const text = tc.items.map(i => i.str).join(' ');
+            if (/(Basis|Firmen)-Lastschrift/.test(text) && /Mandat/.test(text)) return 'moneymoney';
+        } catch (e) { /* unlesbar → als Rechnung versuchen, dort kommt die Fehlermeldung */ }
+        return 'rechnung';
+    }
+    return 'unbekannt';
+}
+
+function renderDateiListe() {
+    const el = document.getElementById('dateiListe');
+    const eintraege = [...dateiPool.values()];
+    if (!eintraege.length) { el.innerHTML = ''; return; }
+    const ohneKonto = !state.kontoauszugData;
+    el.innerHTML = '<div style="font-size:0.85em;color:#888;margin:10px 0 2px">Erkannte Dateien</div>' + eintraege.map(e => {
+        const wartet = ohneKonto && ['aeroclub', 'bordbuch', 'rechnung'].includes(e.typ);
+        let hinweis = e.typ === 'unbekannt' ? 'Format nicht erkannt – wird ignoriert'
+                    : wartet ? 'wartet auf den Kontoauszug' : (e.hinweis || '');
+        if (e.typ === 'rechnung' && !wartet && !hinweis) {
+            const alle = Object.values(state.rechnungen || {}).flatMap(r => [r, ...(r.alternativen || [])]);
+            const re = alle.find(r => r.datei === e.file.name);
+            if (re) hinweis = `RNr. ${re.rnr} · ${formatGermanAmount(re.brutto)} €${re.ocr ? ' · per Texterkennung' : ''}`;
+        }
+        return `<div class="datei-row">
+            <span class="typ ${e.typ === 'unbekannt' ? 'unbekannt' : wartet ? 'wartet' : ''}">${TYP_LABEL[e.typ]}</span>
+            <span class="name" title="${escapeHtml(e.file.name)}">${escapeHtml(e.file.name)}</span>
+            <span class="hinweis">${escapeHtml(hinweis)}</span>
+        </div>`;
+    }).join('');
+}
+
+/** Neue Dateien aufnehmen und verarbeiten. Ein (neuer) Kontoauszug setzt alles neu auf und verarbeitet den ganzen Pool. */
+async function handleDateien(fileList) {
+    const area = document.getElementById('uploadAreaAll');
+    area.querySelector('.upload-text').textContent = 'Dateien werden erkannt …';
+    const neu = [];
+    for (const file of Array.from(fileList)) {
+        const typ = await dateiTypErkennen(file);
+        const eintrag = { file, typ, hinweis: '' };
+        // gleicher Dateiname ersetzt die alte Version
+        for (const [k, v] of dateiPool) if (v.file.name === file.name) dateiPool.delete(k);
+        dateiPool.set(dateiKey(file), eintrag);
+        neu.push(eintrag);
+    }
+    renderDateiListe();
+
+    const pool = [...dateiPool.values()];
+    const neuerAuszug = neu.filter(e => e.typ === 'kontoauszug').pop();
+    try {
+        if (neuerAuszug) {
+            // nur ein Kontoauszug gleichzeitig: ältere aus dem Pool nehmen
+            for (const [k, v] of dateiPool) if (v.typ === 'kontoauszug' && v !== neuerAuszug) dateiPool.delete(k);
+            await handleKontoauszug(neuerAuszug.file);
+            await verarbeiteBelege([...dateiPool.values()]);
+        } else if (state.kontoauszugData) {
+            await verarbeiteBelege(neu);
+        } else {
+            await aktualisiereMmOnly();
+        }
+    } finally {
+        area.querySelector('.upload-text').textContent = 'Weitere Dateien hier ablegen oder klicken';
+        area.className = 'upload-area' + (dateiPool.size ? ' verified' : '');
+        renderDateiListe();
+        updateConvertBtn();
+    }
+}
+
+/** Belege (alles außer Kontoauszug) an die Verarbeitung geben – Reihenfolge: Bordbuch vor Rechnungen. */
+async function verarbeiteBelege(eintraege) {
+    document.getElementById('mmOnlyBox').style.display = 'none';
+    const von = (typ) => eintraege.filter(e => e.typ === typ).map(e => e.file);
+    const mm = von('moneymoney'), ac = von('aeroclub'), bb = von('bordbuch'), re = von('rechnung');
+    if (mm.length) {
+        if (state.kontoauszugData.moneymoneyRows.length) await handleMoneymoneyFiles(mm);
+        else eintraege.filter(e => e.typ === 'moneymoney').forEach(e => { e.hinweis = 'kein Sammeleinzug im Kontoauszug'; });
+    }
+    if (ac.length) {
+        if (state.kontoauszugData.aeroclubRows.length) await handleAeroclub(ac[ac.length - 1]);
+        else eintraege.filter(e => e.typ === 'aeroclub').forEach(e => { e.hinweis = 'keine Aeroclub-Abbuchung im Kontoauszug'; });
+    }
+    const hatWeiter = weiterAlleRows().length > 0;
+    if (bb.length) {
+        if (hatWeiter) await handleBordbuch(bb[bb.length - 1]);
+        else eintraege.filter(e => e.typ === 'bordbuch').forEach(e => { e.hinweis = 'keine Flugplatz-/DFS-Abbuchung im Kontoauszug'; });
+    }
+    if (re.length) {
+        if (hatWeiter) await handleRechnungPdfs(re);
+        else eintraege.filter(e => e.typ === 'rechnung').forEach(e => { e.hinweis = 'keine Flugplatz-/DFS-Abbuchung im Kontoauszug'; });
+    }
+}
+
+// ---------- Nur MoneyMoney (ohne Kontoauszug) ----------
+
+async function aktualisiereMmOnly() {
+    const mm = [...dateiPool.values()].filter(e => e.typ === 'moneymoney');
+    const box = document.getElementById('mmOnlyBox');
     state.mmOnlyText = null;
-    state.mmOnlyDate = null;
-    document.getElementById('uploadAreaMM').className = 'upload-area';
-    document.getElementById('uploadAreaMM').querySelector('.upload-text').textContent = 'MoneyMoney-Export (CSV oder Lastschrift-PDF) hier ablegen oder klicken';
-    document.getElementById('fileInputMM').value = '';
-    document.getElementById('mmConvertBtn').disabled = true;
-    hideStatus('stepMMStatus');
-    setStep('Mode');
-});
-
-// MM-Only: date + file → enable convert
-function updateMMOnlyBtn() {
-    document.getElementById('mmConvertBtn').disabled = !(state.mmOnlyDate && state.mmOnlyText);
+    if (!mm.length) { box.style.display = 'none'; return; }
+    const texte = [];
+    const fehler = [];
+    for (const e of mm) {
+        try { texte.push({ name: e.file.name, text: await readMoneymoneyFile(e.file) }); }
+        catch (err) { fehler.push(`${e.file.name}: ${err.message}`); e.hinweis = err.message; }
+    }
+    // mehrere Exporte zu einem zusammenfassen (Kopfzeile einmal)
+    if (texte.length) {
+        const kopf = texte[0].text.split('\n')[0];
+        const zeilen = texte.flatMap(t => t.text.split('\n').slice(1).filter(l => l.trim()));
+        state.mmOnlyText = [kopf, ...zeilen].join('\n') + '\n';
+        texte.forEach(t => {
+            const e = mm.find(x => x.file.name === t.name);
+            const n = t.text.split('\n').slice(1).filter(l => l.trim()).length;
+            e.hinweis = `${n} Lastschriften · ${formatGermanAmount(calcMmSum(t.text))} €`;
+        });
+    }
+    const n = state.mmOnlyText ? state.mmOnlyText.split('\n').slice(1).filter(l => l.trim()).length : 0;
+    document.getElementById('mmOnlyInfo').innerHTML =
+        `${n} Lastschriften aus ${texte.length} Datei${texte.length === 1 ? '' : 'en'}, Summe ${formatGermanAmount(state.mmOnlyText ? calcMmSum(state.mmOnlyText) : 0)} €. ` +
+        'Für den Abgleich mit Sammeleinzügen, Aeroclub und Flugplatzrechnungen zusätzlich den Kontoauszug ablegen.' +
+        (fehler.length ? `<div style="color:#c0392b;margin-top:4px">❌ ${fehler.map(escapeHtml).join('<br>')}</div>` : '');
+    box.style.display = 'block';
 }
 
 document.getElementById('mmOnlyDate').addEventListener('change', e => {
@@ -2812,63 +2873,47 @@ document.getElementById('mmOnlyDate').addEventListener('change', e => {
     } else {
         state.mmOnlyDate = null;
     }
-    updateMMOnlyBtn();
+    updateConvertBtn();
 });
 
-const uploadAreaMM = document.getElementById('uploadAreaMM');
-const fileInputMM  = document.getElementById('fileInputMM');
-
-uploadAreaMM.addEventListener('click', () => fileInputMM.click());
-uploadAreaMM.addEventListener('dragover', e => { e.preventDefault(); uploadAreaMM.classList.add('dragover'); });
-uploadAreaMM.addEventListener('dragleave', () => uploadAreaMM.classList.remove('dragover'));
-uploadAreaMM.addEventListener('drop', e => {
-    e.preventDefault();
-    uploadAreaMM.classList.remove('dragover');
-    if (e.dataTransfer.files[0]) handleMMOnly(e.dataTransfer.files[0]);
-});
-fileInputMM.addEventListener('change', e => { if (e.target.files[0]) handleMMOnly(e.target.files[0]); });
-
-async function handleMMOnly(file) {
-    hideStatus('stepMMStatus');
-    try {
-        const text = await readMoneymoneyFile(file);
-        state.mmOnlyText = text;
-        uploadAreaMM.classList.add('valid');
-        uploadAreaMM.querySelector('.upload-text').textContent = file.name;
-        updateMMOnlyBtn();
-    } catch (e) {
-        uploadAreaMM.classList.add('invalid');
-        showStatus('stepMMStatus', `❌ ${e.message}`, 'error');
+function convertMmOnly() {
+    const lines = state.mmOnlyText.split('\n').filter(l => l.trim());
+    const mmHeaderMap = {};
+    lines[0].split(';').forEach((h, i) => { mmHeaderMap[h.trim()] = i; });
+    const outputLines = [];
+    let seq = 1;
+    for (const line of lines.slice(1)) {
+        outputLines.push(convertMoneymoneyRow(line.split(';'), mmHeaderMap, state.mmOnlyDate, seq++, 0));
     }
+    return { csv: outputLines.map(sanitizeExportLine).join('\r\n'), rowCount: outputLines.length, skippedAmeavia: [], weiter: [] };
 }
 
-document.getElementById('mmConvertBtn').addEventListener('click', async () => {
-    showStatus('stepMMStatus', '⏳ Konvertiere…', 'processing');
-    await new Promise(r => setTimeout(r, 50));
-    try {
-        const lines = state.mmOnlyText.split('\n').filter(l => l.trim());
-        const mmHeaderMap = {};
-        lines[0].split(';').forEach((h, i) => { mmHeaderMap[h.trim()] = i; });
-        const dataLines = lines.slice(1);
-        const outputLines = [];
-        let seq = 1;
-        for (const line of dataLines) {
-            const mmCols = line.split(';');
-            outputLines.push(convertMoneymoneyRow(mmCols, mmHeaderMap, state.mmOnlyDate, seq++, 0));
-        }
-        const csv = outputLines.map(sanitizeExportLine).join('\r\n');
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const url  = URL.createObjectURL(blob);
-        document.getElementById('downloadBtn').href = url;
-        document.getElementById('step3Status').textContent =
-            `${outputLines.length} Buchungen erfolgreich konvertiert.`;
-        setStep(3);
-    } catch (e) {
-        showStatus('stepMMStatus', `❌ ${e.message}`, 'error');
-    }
+// Upload-Feld
+const uploadAreaAll = document.getElementById('uploadAreaAll');
+const fileInputAll  = document.getElementById('fileInputAll');
+uploadAreaAll.addEventListener('click', () => fileInputAll.click());
+uploadAreaAll.addEventListener('dragover', e => { e.preventDefault(); uploadAreaAll.classList.add('dragover'); });
+uploadAreaAll.addEventListener('dragleave', () => uploadAreaAll.classList.remove('dragover'));
+uploadAreaAll.addEventListener('drop', e => {
+    e.preventDefault();
+    uploadAreaAll.classList.remove('dragover');
+    if (e.dataTransfer.files.length) handleDateien(e.dataTransfer.files);
+});
+fileInputAll.addEventListener('change', e => {
+    if (e.target.files.length) handleDateien(e.target.files);
+    e.target.value = '';
 });
 
 function updateConvertBtn() {
+    if (!state.kontoauszugData) {
+        // Nur MoneyMoney: Datei + Datum nötig
+        const gruende = [];
+        if (!state.mmOnlyText) gruende.push('Kontoauszug und/oder MoneyMoney-Export ablegen');
+        else if (!state.mmOnlyDate) gruende.push('Buchungsdatum für den MoneyMoney-Import wählen');
+        document.getElementById('convertBtn').disabled = gruende.length > 0;
+        zeigeSperrgruende(gruende);
+        return;
+    }
     const { moneymoneyRows, aeroclubRows } = state.kontoauszugData;
     const mmOk = moneymoneyRows.length === 0 || state.mmVerified.slice(0, moneymoneyRows.length).every(v => v);
     const acOk = aeroclubRows.length === 0 || state.aeroclubCsvVerified;
@@ -2892,6 +2937,10 @@ function updateConvertBtn() {
         const st = weiterRowStatus(r);
         gruende.push(`${r.wer || 'Rechnung'} RNr. ${r.rechnungsnummer}: ${st.status === 'mismatch' ? 'Betrag weicht vom Kontoauszug ab' : st.status === 'unvollstaendig' ? `Rechnung ${st.fehlend.join(', ')} fehlt` : 'nicht alle Positionen erkannt'} – korrigieren oder „überspringen“`);
     }
+    zeigeSperrgruende(gruende);
+}
+
+function zeigeSperrgruende(gruende) {
     let hint = document.getElementById('convertHint');
     if (!hint) {
         hint = document.createElement('div');
@@ -2926,7 +2975,7 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
 
     if (moneymoneyRows.length > 0) {
         html += '<h3 style="font-size:1.05em;color:#555;margin:12px 0 8px">MoneyMoney-Sammeleinzüge</h3>';
-        html += '<p style="color:#666;font-size:0.88em;margin-bottom:8px">Alle MoneyMoney-Exporte (CSV oder Lastschrift-PDF) auf einmal hochladen – die Zuordnung zur Charge erfolgt automatisch über die Summe.</p>';
+        html += '<p style="color:#666;font-size:0.88em;margin-bottom:8px">MoneyMoney-Exporte (CSV oder Lastschrift-PDF) werden über ihre Summe automatisch der passenden Charge zugeordnet.</p>';
         html += moneymoneyRows.map((r, i) => `
             <div style="display:flex;align-items:center;gap:12px;padding:6px 0;border-bottom:1px solid #eee;font-size:0.9em">
                 <span style="width:170px;color:#444;white-space:nowrap">Charge ${i + 1} &nbsp;·&nbsp; ${r.datum}</span>
@@ -2977,7 +3026,7 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
                 <div class="inv-status" id="weiterStatus_${r.rowIndex}"></div>
             </div>`;
         html += '<h3 style="font-size:1.05em;color:#555;margin:16px 0 8px">Flugplatz-/DFS-Rechnungen weiterberechnen <span style="font-weight:normal;color:#999">(optional)</span></h3>';
-        html += '<p style="color:#666;font-size:0.88em;margin-bottom:10px">Bordbuch und Rechnungs-PDFs hochladen, um Landeentgelte und DFS-Gebühren an die Mitglieder weiterzuberechnen. Ohne Upload wird nur die Zahlung gebucht.</p>';
+        html += '<p style="color:#666;font-size:0.88em;margin-bottom:10px">Mit Bordbuch und Rechnungen werden Landeentgelte und DFS-Gebühren an die Mitglieder weiterberechnet. Ohne Rechnung wird nur die Zahlung gebucht.</p>';
         html += weiterRows.map(rowHtml).join('');
         if (tankRows.length > 0) {
             html += '<div class="inv-group-title">Tankkarten zur Prüfung</div>';
@@ -3082,30 +3131,8 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
 // Step 1: kontoauszug upload
 // ================================================================
 
-const uploadArea1 = document.getElementById('uploadArea1');
-const fileInput1  = document.getElementById('fileInput1');
-const nextBtn     = document.getElementById('nextBtn');
-
-uploadArea1.addEventListener('click', () => fileInput1.click());
-uploadArea1.addEventListener('dragover', e => { e.preventDefault(); uploadArea1.classList.add('dragover'); });
-uploadArea1.addEventListener('dragleave', () => uploadArea1.classList.remove('dragover'));
-uploadArea1.addEventListener('drop', e => {
-    e.preventDefault();
-    uploadArea1.classList.remove('dragover');
-    if (e.dataTransfer.files[0]) handleKontoauszug(e.dataTransfer.files[0]);
-});
-fileInput1.addEventListener('change', e => { if (e.target.files[0]) handleKontoauszug(e.target.files[0]); });
-
 async function handleKontoauszug(file) {
-    hideStatus('step1Status');
     document.getElementById('analysisResult').style.display = 'none';
-    nextBtn.disabled = true;
-    uploadArea1.className = 'upload-area';
-
-    document.getElementById('fileName1').textContent = file.name;
-    document.getElementById('fileSize1').textContent = formatFileSize(file.size);
-    document.getElementById('fileInfo1').style.display = 'block';
-
     try {
         const text = await readFileAsText(file);
         const data = analyzeKontoauszug(text);
@@ -3134,7 +3161,8 @@ async function handleKontoauszug(file) {
         document.getElementById('analysisTitle').textContent = '✅ ' + (titleParts.length ? titleParts.join(', ') + ' erkannt' : 'Keine Sammeleinzüge');
         document.getElementById('chargeList').innerHTML = chargeListHtml;
         document.getElementById('analysisResult').style.display = 'block';
-        uploadArea1.classList.add('verified');
+        document.getElementById('mmOnlyBox').style.display = 'none';
+        state.mmOnlyText = null;
 
         // Reset step 2 state and render dynamically
         state.mmTexts    = new Array(data.moneymoneyRows.length).fill(null);
@@ -3154,16 +3182,11 @@ async function handleKontoauszug(file) {
         state.weiterDatum     = defaultWeiterDatum(data.allRows, data.headerMap);
         renderStep2(data.moneymoneyRows, data.aeroclubRows);
         updateConvertBtn();
-
-        nextBtn.disabled = false;
     } catch (e) {
-        uploadArea1.classList.add('invalid');
-        showStatus('step1Status', `❌ ${e.message}`, 'error');
+        state.kontoauszugData = null;
+        showStatus('step2Status', `❌ Kontoauszug: ${e.message}`, 'error');
     }
 }
-
-nextBtn.addEventListener('click', () => setStep(2));
-document.getElementById('step1BackBtn').addEventListener('click', () => setStep('Mode'));
 
 // ================================================================
 // Step 2: uploads (slots rendered dynamically by renderStep2)
@@ -3295,7 +3318,6 @@ async function handleMoneymoneyFiles(fileList) {
     renderMmStatus();
 }
 
-document.getElementById('backBtn').addEventListener('click', () => setStep(1));
 
 document.getElementById('convertBtn').addEventListener('click', async () => {
     const convertBtn = document.getElementById('convertBtn');
@@ -3307,7 +3329,7 @@ document.getElementById('convertBtn').addEventListener('click', async () => {
     await new Promise(r => setTimeout(r, 50));
 
     try {
-        const result = convertAll();
+        const result = state.kontoauszugData ? convertAll() : convertMmOnly();
         const blob = new Blob([result.csv], { type: 'text/csv;charset=utf-8;' });
         const url  = URL.createObjectURL(blob);
 
@@ -3339,48 +3361,11 @@ document.getElementById('convertBtn').addEventListener('click', async () => {
 // Step 3: restart
 // ================================================================
 
-document.getElementById('restartBtn').addEventListener('click', () => {
-    // Reset state
-    state.kontoauszugData     = null;
-    state.mmTexts             = [];
-    state.mmVerified          = [];
-    state.mmFileNames         = [];
-    state.aeroclubCsvText     = null;
-    state.aeroclubCsvVerified = false;
-    state.aeroclubAdjustments = {};
-    state.aeroclubParsedRows  = [];
-    state.aeroclubConfirmed   = {};
-
-    // Reset step 1
-    document.getElementById('fileInfo1').style.display = 'none';
-    document.getElementById('analysisResult').style.display = 'none';
-    hideStatus('step1Status');
-    uploadArea1.className = 'upload-area';
-    uploadArea1.querySelector('.upload-text').textContent = 'kontoauszug.csv hier ablegen oder klicken';
-    fileInput1.value = '';
-    nextBtn.disabled = true;
-
-    // Reset step 2
-    document.getElementById('chargesContainer').innerHTML = '';
-    hideStatus('step2Status');
-    document.getElementById('ameaviaWarning').style.display = 'none';
-
-    // Reset mmonly
-    state.mmOnlyText = null;
-    state.mmOnlyDate = null;
-    document.getElementById('mmOnlyDate').value = '';
-    uploadAreaMM.className = 'upload-area';
-    uploadAreaMM.querySelector('.upload-text').textContent = 'MoneyMoney-Export (CSV oder Lastschrift-PDF) hier ablegen oder klicken';
-    fileInputMM.value = '';
-    document.getElementById('mmConvertBtn').disabled = true;
-    hideStatus('stepMMStatus');
-
-    // Revoke old download URL
-    const dl = document.getElementById('downloadBtn');
-    if (dl.href && dl.href.startsWith('blob:')) URL.revokeObjectURL(dl.href);
-
-    state.mode = null;
-    setStep('Mode');
+// Neu starten: Seite neu laden (verwirft alle Dateien und Einstellungen)
+['restartBtn', 'restartBtn1'].forEach(id => document.getElementById(id).addEventListener('click', () => location.reload()));
+document.getElementById('backToUploadBtn').addEventListener('click', () => {
+    setStep('Upload');
+    updateConvertBtn();
 });
 
 window.addEventListener('beforeunload', () => {
