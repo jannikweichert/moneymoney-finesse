@@ -433,7 +433,7 @@
 
     <div class="footer">
         Verarbeitung erfolgt lokal in Ihrem Browser – keine Daten werden übertragen<br>
-        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:18</span>
+        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:22</span>
     </div>
 </div>
 
@@ -1951,9 +1951,20 @@ function renderWeiterDetails(w, badge) {
 
         let select = '';
         if (p.art === 'LDG' || p.art === 'DFS') {
-            const opts = (a.kandidaten || []).map(l => {
-                const idx = legs.indexOf(l);
-                return `<option value="LEG:${idx}" ${ov === 'LEG:' + idx ? 'selected' : ''}>${escapeHtml(l.pilot || l.kdnr)} · ${escapeHtml(legLabel(l))}</option>`;
+            // Kandidaten nach Datum und Startzeit sortiert, je Tag eine Gruppe mit Datum + Wochentag;
+            // der Rechnungstag ist markiert. Auch in der Option steht das Datum (geschlossenes Feld).
+            const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+            const wochentag = (dat) => { const [d, m, y] = dat.split('.').map(Number); return WT[new Date(y, m - 1, d).getDay()]; };
+            const sortiert = [...(a.kandidaten || [])].sort((x, y) =>
+                ymdKey(x.datum).localeCompare(ymdKey(y.datum)) || String(x.tvon).localeCompare(String(y.tvon)));
+            const tage = [...new Set(sortiert.map(l => l.datum))];
+            const opts = tage.map(dat => {
+                const label = `${wochentag(dat)} ${dat}${dat === p.datum ? ' – Tag laut Rechnung' : ''}`;
+                const items = sortiert.filter(l => l.datum === dat).map(l => {
+                    const idx = legs.indexOf(l);
+                    return `<option value="LEG:${idx}" ${ov === 'LEG:' + idx ? 'selected' : ''}>${dat.slice(0, 6)} · ${escapeHtml(l.pilot || l.kdnr)} · ${escapeHtml(legLabel(l))}</option>`;
+                }).join('');
+                return `<optgroup label="${escapeHtml(label)}">${items}</optgroup>`;
             }).join('');
             select = `<select onchange="onWeiterOverride('${key}', this.value)">
                 <option value="">automatisch</option>${opts}
