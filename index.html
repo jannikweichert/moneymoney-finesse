@@ -384,7 +384,7 @@
 
     <div class="footer">
         Verarbeitung erfolgt lokal in Ihrem Browser – keine Daten werden übertragen<br>
-        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 14:26</span>
+        <span style="font-size:0.85em;color:#ccc">Version 2026-12-23 15:10</span>
     </div>
 </div>
 
@@ -395,6 +395,23 @@
 if (window.pdfjsLib) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
 }
+
+// Fehlen die lokalen Bibliotheken (typisch: index.html per Doppelklick als file:// geöffnet),
+// gleich oben deutlich darauf hinweisen statt später bei jeder Datei einen Fehler zu zeigen.
+window.addEventListener('DOMContentLoaded', () => {
+    const fehlend = [!window.pdfjsLib && 'pdf.js', !window.XLSX && 'SheetJS'].filter(Boolean);
+    if (!fehlend.length) return;
+    const box = document.createElement('div');
+    box.className = 'status error';
+    box.style.cssText = 'display:block;margin:0 0 16px';
+    box.innerHTML = `<strong>Bibliotheken nicht geladen (${fehlend.join(', ')}).</strong> `
+        + (!/^https?:$/.test(location.protocol)
+            ? 'Die Seite ist direkt als Datei geöffnet – der Browser blockiert dann die lokalen Skripte. '
+              + 'Bitte über einen lokalen Server öffnen, z. B. im Projektordner <code>python3 -m http.server 8000</code> '
+              + 'und dann <code>http://localhost:8000</code>, oder die online deployte Version nutzen.'
+            : 'Bitte prüfen, ob der Ordner <code>vendor/</code> mit ausgeliefert wird.');
+    document.querySelector('.container h1').after(box);
+});
 
 // ================================================================
 // State
@@ -419,7 +436,6 @@ const state = {
     weiterSkip: {},           // rowIndex → true ("nicht weiterberechnen")
     weiterOverrides: {},      // 'rnr/pos' → manuelle Zuordnung
     weiterOpen: {},           // rowIndex → Details auf-/zugeklappt
-    weiterDatum: null,        // Buchungsdatum der Weiterberechnung (TT.MM.JJJJ)
 };
 
 // ================================================================
@@ -1098,16 +1114,6 @@ function parseBordbuchXlsx(arrayBuffer) {
     const keys = legs.map(l => ymdKey(l.datum)).sort();
     const fromKey = k => `${k.slice(6, 8)}.${k.slice(4, 6)}.${k.slice(0, 4)}`;
     return { legs, range: { min: fromKey(keys[0]), max: fromKey(keys[keys.length - 1]) } };
-}
-
-/** Letzter Tag des Monats der jüngsten Kontoauszug-Buchung → TT.MM.JJJJ */
-function defaultWeiterDatum(allRows, headerMap) {
-    const keys = allRows.map(c => ymdKey(normalizeBordbuchDatum(c[headerMap['Datum']] || ''))).filter(k => /^\d{8}$/.test(k)).sort();
-    if (!keys.length) return '';
-    const last = keys[keys.length - 1];
-    const y = parseInt(last.slice(0, 4)), m = parseInt(last.slice(4, 6));
-    const d = new Date(y, m, 0).getDate();
-    return `${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
 }
 
 async function handleBordbuch(file) {
@@ -2607,10 +2613,6 @@ function convertAll() {
     const weiterResults = computeAllWeiter();
     const weiterRowByIndex = new Map(weiterAlleRows().map(r => [r.rowIndex, r]));
     const weiterByRow = new Map(weiterResults.map(w => [w.row.rowIndex, w]));
-    if (weiterResults.some(w => w.buchungen.length) && !state.weiterDatum) {
-        throw new Error('Bitte ein Buchungsdatum für die Weiterberechnung wählen.');
-    }
-    const weiterDatumStr = state.weiterDatum ? parseDDMMYYYY(state.weiterDatum).toLocaleDateString('de-DE') : '';
 
     for (let i = 0; i < allRows.length; i++) {
         const cols = allRows[i];
@@ -2654,12 +2656,15 @@ function convertAll() {
             skippedAmeavia.push({ datum, betrag: Math.abs(betrag) });
         } else if (buchhaltung) {
             // Regular kontoauszug entry
-            outputLines.push(mitFlugplatzKennung(convertKontoauszugRow(cols, headerMap, seq++), weiterRowByIndex.get(i)));
-            // Weiterberechnung Flugplatz-/DFS-/Tankkarten-Rechnung direkt nach der Zahlung
+            const zahlung = mitFlugplatzKennung(convertKontoauszugRow(cols, headerMap, seq++), weiterRowByIndex.get(i));
+            outputLines.push(zahlung);
+            // Weiterberechnung Flugplatz-/DFS-/Tankkarten-Rechnung direkt nach der Zahlung,
+            // mit demselben Datum wie die Zahlung (Gegenbuchung auf 1605)
             const wr = weiterByRow.get(i);
             if (wr) {
+                const zahlDatum = zahlung.split(';')[0];
                 for (const b of wr.buchungen) {
-                    outputLines.push([weiterDatumStr, b.soll, b.haben, b.betrag.toFixed(2), b.text].join(';'));
+                    outputLines.push([zahlDatum, b.soll, b.haben, b.betrag.toFixed(2), b.text].join(';'));
                     seq++;
                 }
             }
@@ -3033,10 +3038,7 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
             html += tankRows.map(rowHtml).join('');
         }
         html += `
-            <div class="date-row" style="margin-top:14px">
-                <label for="weiterDatum">Buchungsdatum Weiterberechnung:</label>
-                <input type="date" id="weiterDatum" class="date-input" value="${state.weiterDatum ? ymdKey(state.weiterDatum).replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3') : ''}" />
-            </div>
+            <p style="color:#888;font-size:0.85em;margin-top:10px">Die Weiterberechnungen werden mit dem Datum der jeweiligen Zahlung gebucht.</p>
             <div class="upload-area" id="uploadAreaBordbuch" style="margin-top:10px">
                 <div class="upload-icon">📒</div>
                 <div class="upload-text">Bordbuch (xlsx) hochladen</div>
@@ -3086,10 +3088,6 @@ function renderStep2(moneymoneyRows, aeroclubRows) {
             e.target.value = ''; // gleiche Datei erneut auswählbar
         });
         renderWeiterStatus();
-        document.getElementById('weiterDatum').addEventListener('change', e => {
-            const [y, m, d] = e.target.value.split('-');
-            state.weiterDatum = e.target.value ? `${d}.${m}.${y}` : null;
-        });
     }
 
     if (moneymoneyRows.length > 0) {
@@ -3179,7 +3177,6 @@ async function handleKontoauszug(file) {
         state.weiterSkip      = {};
         state.weiterOverrides = {};
         state.weiterOpen      = {};
-        state.weiterDatum     = defaultWeiterDatum(data.allRows, data.headerMap);
         renderStep2(data.moneymoneyRows, data.aeroclubRows);
         updateConvertBtn();
     } catch (e) {
